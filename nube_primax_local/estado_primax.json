@@ -1,0 +1,287 @@
+{
+  "updated_at": "2026-12-15T00:41:36",
+  "accounts": {
+    "MBH6209": {
+      "plate": "MBH6209",
+      "alias": "SKC",
+      "monthly_quota": 270.0,
+      "is_owner": true
+    },
+    "MDB4477": {
+      "plate": "MDB4477",
+      "alias": "Tito",
+      "monthly_quota": 200.0,
+      "is_owner": false
+    },
+    "GTJ1848": {
+      "plate": "GTJ1848",
+      "alias": "Karen",
+      "monthly_quota": 0.0,
+      "is_owner": false
+    },
+    "GSO4448": {
+      "plate": "GSO4448",
+      "alias": "Mafer Ant.",
+      "monthly_quota": 0.0,
+      "is_owner": false
+    },
+    "TARJETA": {
+      "plate": "TARJETA",
+      "alias": "Tarjeta",
+      "monthly_quota": 0.0,
+      "is_owner": true
+    }
+  },
+  "consumptions": [
+    {
+      "tx_id": "c142ef4b-fad7-4f68-9c72-2671409276e9",
+      "plate": "MBH6209",
+      "month_key": "2026-12",
+      "date_str": "2026-12-14",
+      "amount": 21.44,
+      "site": "E/S DAULE 2",
+      "fuel": "EXTRA CON ETANOL PRIMAX"
+    },
+    {
+      "tx_id": "c5345909-ebc9-470b-8523-aa0971bdd890",
+      "plate": "MDB4477",
+      "month_key": "2026-12",
+      "date_str": "2026-12-13",
+      "amount": 20.0,
+      "site": "E/S NEXUS",
+      "fuel": "SUPER PREMIUM 95 PRIMAX"
+    },
+    {
+      "tx_id": "52e3ce63-601b-4273-869c-898a40c9e5da",
+      "plate": "MBH6209",
+      "month_key": "2026-12",
+      "date_str": "2026-12-13",
+      "amount": 45.0,
+      "site": "E/S SAN RAFAEL",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-dic-skc-03",
+      "plate": "MBH6209",
+      "month_key": "2026-12",
+      "date_str": "2026-12-05",
+      "amount": 157.98,
+      "site": "E/S DAULE 2",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-dic-tito-02",
+      "plate": "MDB4477",
+      "month_key": "2026-12",
+      "date_str": "2026-12-04",
+      "amount": 53.57,
+      "site": "E/S NEXUS",
+      "fuel": "SUPER PREMIUM 95 PRIMAX"
+    },
+    {
+      "tx_id": "tx-nov-skc-01",
+      "plate": "MBH6209",
+      "month_key": "2026-11",
+      "date_str": "2026-11-18",
+      "amount": 227.68,
+      "site": "E/S DAULE 2",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-nov-tito-01",
+      "plate": "MDB4477",
+      "month_key": "2026-11",
+      "date_str": "2026-11-21",
+      "amount": 127.69,
+      "site": "E/S NEXUS",
+      "fuel": "SUPER PREMIUM 95 PRIMAX"
+    },
+    {
+      "tx_id": "tx-oct-skc-01",
+      "plate": "MBH6209",
+      "month_key": "2026-10",
+      "date_str": "2026-10-19",
+      "amount": 243.99,
+      "site": "E/S DAULE 2",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-oct-tito-01",
+      "plate": "MDB4477",
+      "month_key": "2026-10",
+      "date_str": "2026-10-14",
+      "amount": 49.97,
+      "site": "E/S NEXUS",
+      "fuel": "SUPER PREMIUM 95 PRIMAX"
+    },
+    {
+      "tx_id": "tx-oct-karen-01",
+      "plate": "GTJ1848",
+      "month_key": "2026-10",
+      "date_str": "2026-10-11",
+      "amount": 39.0,
+      "site": "E/S CEIBOS",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-sep-skc-01",
+      "plate": "MBH6209",
+      "month_key": "2026-09",
+      "date_str": "2026-09-20",
+      "amount": 144.92,
+      "site": "E/S DAULE 2",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-sep-tito-01",
+      "plate": "MDB4477",
+      "month_key": "2026-09",
+      "date_str": "2026-09-16",
+      "amount": 130.08,
+      "site": "E/S NEXUS",
+      "fuel": "SUPER PREMIUM 95 PRIMAX"
+    },
+    {
+      "tx_id": "tx-sep-karen-01",
+      "plate": "GTJ1848",
+      "month_key": "2026-09",
+      "date_str": "2026-09-09",
+      "amount": 17.76,
+      "site": "E/S CEIBOS",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-ago-skc-01",
+      "plate": "MBH6209",
+      "month_key": "2026-08",
+      "date_str": "2026-08-25",
+      "amount": 270.0,
+      "site": "E/S DAULE 2",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-ago-tito-01",
+      "plate": "MDB4477",
+      "month_key": "2026-08",
+      "date_str": "2026-08-19",
+      "amount": 100.0,
+      "site": "E/S NEXUS",
+      "fuel": "SUPER PREMIUM 95 PRIMAX"
+    },
+    {
+      "tx_id": "tx-ago-mafer-01",
+      "plate": "GSO4448",
+      "month_key": "2026-08",
+      "date_str": "2026-08-12",
+      "amount": 118.24,
+      "site": "E/S ALBORADA",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-ago-karen-01",
+      "plate": "GTJ1848",
+      "month_key": "2026-08",
+      "date_str": "2026-08-07",
+      "amount": 31.72,
+      "site": "E/S CEIBOS",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-jul-skc-01",
+      "plate": "MBH6209",
+      "month_key": "2026-07",
+      "date_str": "2026-07-22",
+      "amount": 192.88,
+      "site": "E/S DAULE 2",
+      "fuel": "GAS EXTRA PRIMAX"
+    },
+    {
+      "tx_id": "tx-jul-tarj-01",
+      "plate": "TARJETA",
+      "month_key": "2026-07",
+      "date_str": "2026-07-05",
+      "amount": 19.52,
+      "site": "EMISION TARJETA",
+      "fuel": "CARGO TARJETA PRIMAX"
+    }
+  ],
+  "payments": [
+    {
+      "pay_id": "218c4e32560669",
+      "plate": "GSO4448",
+      "date_str": "2026-08-21",
+      "amount": 118.24,
+      "reference": "CUENTA PACIFICO"
+    },
+    {
+      "pay_id": "4c543520e28d20",
+      "plate": "MDB4477",
+      "date_str": "2026-08-28",
+      "amount": 100.0,
+      "reference": "CUENTA PACIFICO"
+    },
+    {
+      "pay_id": "1ad85a09fc8822",
+      "plate": "GTJ1848",
+      "date_str": "2026-09-25",
+      "amount": 49.48,
+      "reference": "TITO JAVIER"
+    },
+    {
+      "pay_id": "cb544cb86a5fdb",
+      "plate": "MDB4477",
+      "date_str": "2026-10-18",
+      "amount": 130.08,
+      "reference": "CUENTA PACIFICO"
+    },
+    {
+      "pay_id": "a1b3743685bad7",
+      "plate": "MDB4477",
+      "date_str": "2026-10-27",
+      "amount": 49.97,
+      "reference": "CUENTA PACIFICO"
+    }
+  ],
+  "deposits": [
+    {
+      "deposit_id": "097bb2c3749ee3",
+      "date_str": "2026-07-02",
+      "month_key": "2026-07",
+      "amount": 330.0,
+      "receipt_rel_path": "",
+      "note": "Recarga inicial julio"
+    },
+    {
+      "deposit_id": "45b3dc90ce544b",
+      "date_str": "2026-08-03",
+      "month_key": "2026-08",
+      "amount": 482.88,
+      "receipt_rel_path": "",
+      "note": "Recarga agosto"
+    },
+    {
+      "deposit_id": "177c1cc9f1d560",
+      "date_str": "2026-09-02",
+      "month_key": "2026-09",
+      "amount": 500.0,
+      "receipt_rel_path": "",
+      "note": "Recarga septiembre"
+    },
+    {
+      "deposit_id": "92e6fa9b256adf",
+      "date_str": "2026-10-03",
+      "month_key": "2026-10",
+      "amount": 720.0,
+      "receipt_rel_path": "",
+      "note": "Recarga octubre"
+    },
+    {
+      "deposit_id": "20261215_004136_212620",
+      "date_str": "2026-12-15",
+      "month_key": "2026-12",
+      "amount": 10.0,
+      "receipt_rel_path": "comprobantes/dep_20261215_004136_212620.jpg",
+      "note": ""
+    }
+  ]
+}
