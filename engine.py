@@ -1,3 +1,4 @@
+from collections import defaultdict
 from datetime import datetime
 from models import AccountConfig, CardDeposit, FlotaState
 
@@ -43,16 +44,15 @@ def distribuir_filas_vehiculos(items: list[dict]) -> list[list[dict]]:
     n = len(items)
     if n == 0:
         return []
-    if n <= 3:
-        return [items]
-    if n == 4:
-        return [items[:2], items[2:]]
-    if n == 5:
-        return [items[:3], items[3:]]
-    if n == 6:
-        return [items[:3], items[3:]]
-    top = (n + 1) // 2
-    return [items[:top], items[top:]]
+    row_count = (n + 2) // 3
+    base_size, remainder = divmod(n, row_count)
+    rows = []
+    start = 0
+    for row_index in range(row_count):
+        size = base_size + (1 if row_index < remainder else 0)
+        rows.append(items[start : start + size])
+        start += size
+    return rows
 
 
 def _month_distance(current_ym: str, target_ym: str) -> int:
@@ -62,16 +62,41 @@ def _month_distance(current_ym: str, target_ym: str) -> int:
 
 
 def construir_modelo_vista(state: FlotaState) -> dict:
-    month_keys_set = set()
+    current_ym = datetime.now().strftime("%Y-%m")
+    month_keys_set = {current_ym}
+    consumption_by_month = defaultdict(float)
+    consumption_by_plate_month = defaultdict(float)
+    deposits_by_month = defaultdict(list)
+    payments_by_plate = defaultdict(float)
+    payments_by_plate_month = defaultdict(float)
+
     for c in state.consumptions:
         month_keys_set.add(c.month_key)
+        consumption_by_month[c.month_key] += c.amount
+        consumption_by_plate_month[(c.plate, c.month_key)] += c.amount
     for d in state.deposits:
         month_keys_set.add(d.month_key)
-    if not month_keys_set:
-        month_keys_set.add(datetime.now().strftime("%Y-%m"))
+        deposits_by_month[d.month_key].append(d)
+    for payment in state.payments:
+        payment_month = (
+            payment.date_str[:7]
+            if len(payment.date_str) >= 7 and payment.date_str[4] == "-"
+            else current_ym
+        )
+        month_keys_set.add(payment_month)
+        payments_by_plate[payment.plate] += payment.amount
+        payments_by_plate_month[(payment.plate, payment_month)] += payment.amount
 
-    sorted_months = sorted(month_keys_set)
-    current_ym = sorted_months[-1]
+    month_indices = [
+        int(ym[:4]) * 12 + int(ym[5:7]) - 1
+        for ym in month_keys_set
+    ]
+    start_month = min(month_indices)
+    end_month = max(month_indices)
+    sorted_months = [
+        f"{month_index // 12:04d}-{month_index % 12 + 1:02d}"
+        for month_index in range(start_month, end_month + 1)
+    ]
     cy, cm = map(int, current_ym.split("-"))
     header_period = f"{SPANISH_MONTHS_FULL[cm]} {cy}"
 
@@ -80,9 +105,9 @@ def construir_modelo_vista(state: FlotaState) -> dict:
         _, m_num = map(int, ym.split("-"))
         diff = _month_distance(current_ym, ym)
         age = "Actual" if diff == 0 else f"Hace {diff}m"
-        month_deps = [d for d in state.deposits if d.month_key == ym]
+        month_deps = deposits_by_month[ym]
         dep_sum = round(sum(d.amount for d in month_deps), 2)
-        spent_sum = round(sum(c.amount for c in state.consumptions if c.month_key == ym), 2)
+        spent_sum = round(consumption_by_month[ym], 2)
         months_meta.append(
             {
                 "id": ym,
@@ -97,7 +122,7 @@ def construir_modelo_vista(state: FlotaState) -> dict:
         )
 
     total_deposited = round(sum(d.amount for d in state.deposits), 2)
-    total_consumed = round(sum(c.amount for c in state.consumptions), 2)
+    total_consumed = round(sum(consumption_by_month.values()), 2)
     card_balance = round(total_deposited - total_consumed, 2)
 
     all_plates = set(state.accounts.keys())
@@ -121,7 +146,7 @@ def construir_modelo_vista(state: FlotaState) -> dict:
 
     for plate in ordered_plates:
         cfg = state.accounts.get(plate, AccountConfig(plate=plate))
-        total_paid_pool = round(sum(p.amount for p in state.payments if p.plate == plate), 2)
+        total_paid_pool = round(payments_by_plate[plate], 2)
         remaining_pool = total_paid_pool
 
         records = {}
@@ -129,10 +154,7 @@ def construir_modelo_vista(state: FlotaState) -> dict:
         acc_total_paid = 0.0
 
         for ym in sorted_months:
-            m_cons = round(
-                sum(c.amount for c in state.consumptions if c.plate == plate and c.month_key == ym),
-                2,
-            )
+            m_cons = round(consumption_by_plate_month[(plate, ym)], 2)
             acc_total_consumed = round(acc_total_consumed + m_cons, 2)
 
             if cfg.is_owner:
@@ -142,7 +164,11 @@ def construir_modelo_vista(state: FlotaState) -> dict:
                 remaining_pool = round(max(0.0, remaining_pool - m_paid), 2)
 
             acc_total_paid = round(acc_total_paid + m_paid, 2)
-            records[ym] = {"paid": m_paid, "total": m_cons}
+            records[ym] = {
+                "paid": m_paid,
+                "total": m_cons,
+                "payment": round(payments_by_plate_month[(plate, ym)], 2),
+            }
 
         acc_debt = 0.0 if cfg.is_owner else round(max(0.0, acc_total_consumed - acc_total_paid), 2)
         if acc_debt > 0.009:
@@ -167,10 +193,7 @@ def construir_modelo_vista(state: FlotaState) -> dict:
     for plate in ordered_plates:
         cfg = state.accounts.get(plate, AccountConfig(plate=plate))
         if cfg.monthly_quota > 0:
-            spent_cur = round(
-                sum(c.amount for c in state.consumptions if c.plate == plate and c.month_key == current_ym),
-                2,
-            )
+            spent_cur = round(consumption_by_plate_month[(plate, current_ym)], 2)
             remaining_quotas_all = round(
                 remaining_quotas_all + max(0.0, cfg.monthly_quota - spent_cur),
                 2,
@@ -178,14 +201,16 @@ def construir_modelo_vista(state: FlotaState) -> dict:
 
     deposit_needed = round(card_balance - remaining_quotas_all, 2)
 
-    recent_3_keys = set(sorted_months[-3:])
     quota_cards = []
     for acc in accounts_matrix:
-        has_recent_activity = any(acc["records"][ym]["total"] > 0.009 for ym in recent_3_keys)
-        if acc["quota"] > 0 and (has_recent_activity or acc["quota"] > 0):
-            used_cur = acc["records"][current_ym]["total"]
+        used_cur = acc["records"][current_ym]["total"]
+        if used_cur > 0.009:
             free_cur = round(max(0.0, acc["quota"] - used_cur), 2)
-            pct = min(100, int(round((used_cur / acc["quota"]) * 100))) if acc["quota"] > 0 else 0
+            pct = (
+                min(100, int(round((used_cur / acc["quota"]) * 100)))
+                if acc["quota"] > 0
+                else 0
+            )
             quota_cards.append(
                 {
                     "plate": acc["plate"],
@@ -194,7 +219,7 @@ def construir_modelo_vista(state: FlotaState) -> dict:
                     "used": used_cur,
                     "free": free_cur,
                     "pct": pct,
-                    "limited": card_balance < free_cur,
+                    "limited": acc["quota"] > 0 and card_balance < free_cur,
                     "is_owner": acc["is_owner"],
                 }
             )
@@ -260,17 +285,20 @@ def calcular_corte_historial(
         bal_paid = 0.0
         bal_total = 0.0
         window_total = 0.0
+        window_payment = 0.0
         for i in range(live_end_idx + 1):
             ym = months[i]["id"]
             bal_paid += acc["records"][ym]["paid"]
             bal_total += acc["records"][ym]["total"]
             if i >= live_start_idx:
                 window_total += acc["records"][ym]["total"]
+                window_payment += acc["records"][ym]["payment"]
 
         bal_debt = 0.0 if acc["is_owner"] else round(max(0.0, bal_total - bal_paid), 2)
         has_activity = (
             bal_debt > 0.009
             or window_total > 0.009
+            or window_payment > 0.009
             or (live_start_idx == 0 and bal_total > 0.009)
         )
         is_visible = (bal_debt > 0.009) if only_debt else has_activity
@@ -296,6 +324,7 @@ def calcular_corte_historial(
         "has_earlier": has_earlier,
         "first_visible_label": first_visible["label"],
         "cutoff_label": cutoff_month["label"],
+        "cutoff_is_current": cutoff_month["id"] == model["current_ym"],
         "accounts": computed_accounts,
         "prev_spent": prev_spent,
         "prev_deposit": prev_deposit,

@@ -121,6 +121,51 @@ def build_history_month_columns(
                 not account["is_owner"]
                 and record["total"] - record["paid"] > 0.009
             )
+            cell_content = amount_pill(
+                record["paid"],
+                record["total"],
+                account["is_owner"],
+                dimmed=only_debt and not is_debt,
+            )
+            payment_amount = record.get("payment", 0.0)
+            if payment_amount > 0.009 and not (only_debt and not is_debt):
+                payment_label = f"Abono {formatear_moneda(payment_amount)}"
+                if record["total"] > 0.009:
+                    cell_content = ft.Column(
+                        tight=True,
+                        spacing=2,
+                        alignment=ft.MainAxisAlignment.CENTER,
+                        horizontal_alignment=ft.CrossAxisAlignment.END,
+                        controls=[
+                            cell_content,
+                            ft.Text(
+                                payment_label,
+                                size=9,
+                                weight=ft.FontWeight.W_600,
+                                color="#15803D",
+                                tooltip="Ingreso PRIMAX registrado para esta placa",
+                            ),
+                        ],
+                    )
+                else:
+                    cell_content = ft.Container(
+                        bgcolor="#ECFDF5",
+                        border_radius=ft.BorderRadius.all(7),
+                        padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+                        content=ft.Row(
+                            tight=True,
+                            spacing=4,
+                            controls=[
+                                ft.Icon(ft.Icons.SOUTH_WEST, size=13, color="#15803D"),
+                                ft.Text(
+                                    formatear_moneda(payment_amount),
+                                    size=11,
+                                    weight=ft.FontWeight.W_700,
+                                    color="#15803D",
+                                ),
+                            ],
+                        ),
+                    )
             cells.append(
                 ft.Container(
                     height=history_row_height if visible else 0,
@@ -131,12 +176,7 @@ def build_history_month_columns(
                     padding=ft.Padding.symmetric(horizontal=10),
                     border=ft.Border(bottom=ft.BorderSide(1 if visible else 0, "#F1F5F9")),
                     alignment=ft.Alignment(1, 0),
-                    content=amount_pill(
-                        record["paid"],
-                        record["total"],
-                        account["is_owner"],
-                        dimmed=only_debt and not is_debt,
-                    ),
+                    content=cell_content,
                 )
             )
 
@@ -276,8 +316,10 @@ def build_text_field(
     on_change: Callable[[ft.ControlEvent], None] | None = None,
     on_submit: Callable[[ft.ControlEvent], None] | None = None,
     expand: bool | None = None,
+    width: float | None = None,
 ) -> ft.TextField:
     return ft.TextField(
+        width=width,
         label=label,
         hint_text=hint_text,
         value=value,
@@ -496,13 +538,21 @@ def build_vehicle_quota_card(item: dict, card_balance: float) -> ft.Container:
                             horizontal_alignment=ft.CrossAxisAlignment.END,
                             controls=[
                                 ft.Text(
-                                    formatear_moneda(item["free"]),
+                                    (
+                                        formatear_moneda(item["free"])
+                                        if item["quota"] > 0
+                                        else "—"
+                                    ),
                                     size=17,
                                     weight=ft.FontWeight.W_800,
                                     color="#0F172A",
                                 ),
                                 ft.Text(
-                                    f"de {formatear_moneda(item['quota'])}",
+                                    (
+                                        f"de {formatear_moneda(item['quota'])}"
+                                        if item["quota"] > 0
+                                        else "Cupo no configurado"
+                                    ),
                                     size=11,
                                     color="#64748B",
                                 ),

@@ -1,8 +1,11 @@
 import csv
 import hashlib
 import re
-from datetime import datetime
+import unicodedata
+from datetime import date, datetime
+from itertools import chain
 from pathlib import Path
+from collections.abc import Iterator
 from openpyxl import Workbook, load_workbook
 from models import AccountConfig, CardDeposit, ConsumptionTx, FlotaState, ThirdPartyPayment
 
@@ -82,7 +85,7 @@ def _parse_float(value) -> float | None:
 
 
 def _parse_date(value) -> tuple[str, str]:
-    if isinstance(value, datetime):
+    if isinstance(value, (datetime, date)):
         return value.strftime("%Y-%m-%d"), value.strftime("%Y-%m")
     raw = str(value or "").strip()
     if not raw:
@@ -111,12 +114,30 @@ def _extract_plate_from_primax_desc(description: str) -> str:
         return "GTJ1848"
     if "MAFER" in upper:
         return "GSO4448"
-    return "MDB4477"
+    return "TARJETA"
+
+
+def _normalize_header(value) -> str:
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return " ".join(text.strip().lower().split())
+
+
+def _stable_cell(value) -> str:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return "" if value is None else str(value).strip()
 
 
 def _make_hash(*parts: str) -> str:
-    joined = "|".join(str(p).strip() for p in parts)
-    return hashlib.sha1(joined.encode("utf-8")).hexdigest()[:14]
+    joined = "|".join(_stable_cell(part) for part in parts)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()
+
+
+def _normalize_plate(value) -> str:
+    plate = str(value or "").strip().upper()
+    plate = re.split(r"\s+-\s+", plate, maxsplit=1)[0]
+    return re.sub(r"[\s-]+", "", plate)
 
 
 def crear_excels_ejemplo_si_no_existen(
@@ -207,33 +228,50 @@ def crear_excels_ejemplo_si_no_existen(
         wb.save(depositos_path)
 
 
-def _iter_rows_from_file(ruta: Path) -> list[tuple[str, list[list]]]:
+def _iter_rows_from_file(
+    ruta: Path,
+    only_sheet: str | None = None,
+) -> Iterator[tuple[str, Iterator]]:
     ext = ruta.suffix.lower()
     if ext == ".csv":
         with open(ruta, "r", encoding="utf-8-sig", newline="") as f:
             sample = f.read(2048)
             f.seek(0)
             delimiter = ";" if sample.count(";") > sample.count(",") else ","
-            rows = list(csv.reader(f, delimiter=delimiter))
-        return [("CSV", rows)]
+            yield "CSV", iter(csv.reader(f, delimiter=delimiter))
+        return
     if ext == ".xls":
         raise ValueError("El formato .xls antiguo no es compatible. Guarda el archivo como .xlsx o .csv.")
     if ext in (".xlsx", ".xlsm"):
-        wb = load_workbook(ruta, data_only=True)
-        sheets = []
-        for name in wb.sheetnames:
-            ws = wb[name]
-            rows = [list(r) for r in ws.iter_rows(values_only=True)]
-            sheets.append((name, rows))
-        return sheets
+        wb = load_workbook(ruta, data_only=True, read_only=True)
+        try:
+            for name in wb.sheetnames:
+                if only_sheet and _normalize_header(name) != _normalize_header(only_sheet):
+                    continue
+                worksheet = wb[name]
+                worksheet.reset_dimensions()
+                yield name, iter(worksheet.iter_rows(values_only=True))
+        finally:
+            wb.close()
+        return
     raise ValueError(f"Extensión no soportada ({ext}). Usa archivos .xlsx, .xlsm o .csv.")
 
 
-def importar_archivo_excel(ruta: Path, estado: FlotaState) -> tuple[FlotaState, dict[str, int]]:
+def importar_archivo_excel(
+    ruta: Path,
+    estado: FlotaState,
+    only_sheet: str | None = None,
+) -> tuple[FlotaState, dict[str, int]]:
     if not ruta.exists():
         raise ValueError(f"No se encontró el archivo: {ruta.name}")
 
-    sheets = _iter_rows_from_file(ruta)
+    estado = FlotaState(
+        accounts=dict(estado.accounts),
+        consumptions=list(estado.consumptions),
+        payments=list(estado.payments),
+        deposits=list(estado.deposits),
+    )
+    sheets = _iter_rows_from_file(ruta, only_sheet)
     existing_tx_ids = {c.tx_id for c in estado.consumptions}
     existing_pay_ids = {p.pay_id for p in estado.payments}
     existing_dep_ids = {d.deposit_id for d in estado.deposits}
@@ -244,20 +282,27 @@ def importar_archivo_excel(ruta: Path, estado: FlotaState) -> tuple[FlotaState, 
     recognized_any_schema = False
 
     for sheet_name, rows in sheets:
-        non_empty = [r for r in rows if any(cell is not None and str(cell).strip() != "" for cell in r)]
-        if len(non_empty) < 2:
+        prefix = []
+        rows_iter = iter(rows)
+        for row in rows_iter:
+            if any(cell is not None and str(cell).strip() != "" for cell in row):
+                prefix.append(list(row))
+            if len(prefix) >= 10:
+                break
+        if len(prefix) < 2:
             continue
 
-        header_idx = 0
-        for idx, row in enumerate(non_empty[:10]):
-            joined = " ".join(str(c or "").lower() for c in row)
+        header_idx = None
+        for idx, row in enumerate(prefix):
+            joined = " ".join(_normalize_header(c) for c in row)
             if any(k in joined for k in ("monto despachado", "descripcion", "ingresos", "monto")):
                 header_idx = idx
                 break
+        if header_idx is None:
+            continue
 
-        headers = [str(c or "").strip() for c in non_empty[header_idx]]
-        headers_lower = [h.lower() for h in headers]
-        data_rows = non_empty[header_idx + 1 :]
+        headers_lower = [_normalize_header(c) for c in prefix[header_idx]]
+        data_rows = chain(prefix[header_idx + 1 :], rows_iter)
 
         if "monto despachado" in headers_lower and "fecha controlador" in headers_lower:
             recognized_any_schema = True
@@ -266,7 +311,6 @@ def importar_archivo_excel(ruta: Path, estado: FlotaState) -> tuple[FlotaState, 
             idx_plate = headers_lower.index("patente") if "patente" in headers_lower else -1
             idx_sub = headers_lower.index("subcuenta") if "subcuenta" in headers_lower else -1
             idx_tx = headers_lower.index("id transaccion") if "id transaccion" in headers_lower else -1
-            idx_auth = headers_lower.index("cod. autoriz.") if "cod. autoriz." in headers_lower else -1
             idx_site = headers_lower.index("sitio") if "sitio" in headers_lower else -1
             idx_fuel = headers_lower.index("combustible") if "combustible" in headers_lower else -1
 
@@ -274,18 +318,20 @@ def importar_archivo_excel(ruta: Path, estado: FlotaState) -> tuple[FlotaState, 
                 amt = _parse_float(r[idx_amt] if idx_amt < len(r) else None)
                 if amt is None or amt <= 0:
                     continue
-                date_str, month_key = _parse_date(r[idx_date] if idx_date < len(r) else None)
+                raw_tx = str(r[idx_tx]).strip() if (idx_tx >= 0 and idx_tx < len(r) and r[idx_tx]) else ""
+                raw_date = r[idx_date] if idx_date < len(r) else None
+                if not raw_tx and not raw_date:
+                    continue
+                date_str, month_key = _parse_date(raw_date)
                 plate = ""
                 if idx_plate >= 0 and idx_plate < len(r) and r[idx_plate]:
-                    plate = str(r[idx_plate]).strip().upper()
+                    plate = _normalize_plate(r[idx_plate])
                 elif idx_sub >= 0 and idx_sub < len(r) and r[idx_sub]:
-                    plate = str(r[idx_sub]).split("-")[0].strip().upper()
+                    plate = _normalize_plate(r[idx_sub])
                 if not plate:
                     plate = "TARJETA"
 
-                raw_tx = str(r[idx_tx]).strip() if (idx_tx >= 0 and idx_tx < len(r) and r[idx_tx]) else ""
-                raw_auth = str(r[idx_auth]).strip() if (idx_auth >= 0 and idx_auth < len(r) and r[idx_auth]) else ""
-                tx_id = raw_tx or _make_hash(raw_auth, plate, date_str, f"{amt:.2f}")
+                tx_id = raw_tx or _make_hash(*r)
 
                 if plate not in estado.accounts:
                     estado.accounts[plate] = AccountConfig(plate=plate)
@@ -312,7 +358,7 @@ def importar_archivo_excel(ruta: Path, estado: FlotaState) -> tuple[FlotaState, 
             idx_date = headers_lower.index("fecha") if "fecha" in headers_lower else -1
             idx_cta = headers_lower.index("cuenta") if "cuenta" in headers_lower else -1
 
-            for row_num, r in enumerate(data_rows, start=1):
+            for r in data_rows:
                 desc = str(r[idx_desc] if idx_desc < len(r) else "").strip()
                 inc = _parse_float(r[idx_inc] if idx_inc < len(r) else None)
                 if "PRIMAX" not in desc.upper():
@@ -320,14 +366,14 @@ def importar_archivo_excel(ruta: Path, estado: FlotaState) -> tuple[FlotaState, 
                 if inc is None or inc <= 0:
                     continue
 
-                if idx_date >= 0 and idx_date < len(r) and r[idx_date]:
-                    date_str, _ = _parse_date(r[idx_date])
-                else:
-                    date_str = datetime.now().strftime("%Y-%m-%d")
+                raw_date = r[idx_date] if idx_date >= 0 and idx_date < len(r) else None
+                if not raw_date:
+                    continue
+                date_str, _ = _parse_date(raw_date)
 
                 plate = _extract_plate_from_primax_desc(desc)
                 ref = str(r[idx_cta]).strip() if (idx_cta >= 0 and idx_cta < len(r) and r[idx_cta]) else desc
-                pay_id = _make_hash("PAY", plate, date_str, f"{inc:.2f}", desc, str(row_num))
+                pay_id = _make_hash("PAY", *r)
 
                 if plate not in estado.accounts:
                     estado.accounts[plate] = AccountConfig(plate=plate)
@@ -351,13 +397,16 @@ def importar_archivo_excel(ruta: Path, estado: FlotaState) -> tuple[FlotaState, 
             idx_amt = headers_lower.index("monto")
             idx_note = headers_lower.index("nota") if "nota" in headers_lower else -1
 
-            for row_num, r in enumerate(data_rows, start=1):
+            for r in data_rows:
                 amt = _parse_float(r[idx_amt] if idx_amt < len(r) else None)
                 if amt is None or amt <= 0:
                     continue
-                date_str, month_key = _parse_date(r[idx_date] if idx_date < len(r) else None)
+                raw_date = r[idx_date] if idx_date < len(r) else None
+                if not raw_date:
+                    continue
+                date_str, month_key = _parse_date(raw_date)
                 note = str(r[idx_note]).strip() if (idx_note >= 0 and idx_note < len(r) and r[idx_note]) else ""
-                dep_id = _make_hash("DEP", date_str, f"{amt:.2f}", note, str(row_num))
+                dep_id = _make_hash("DEP", *r)
 
                 if dep_id not in existing_dep_ids:
                     existing_dep_ids.add(dep_id)
