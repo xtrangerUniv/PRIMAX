@@ -32,7 +32,7 @@ class ImportBehaviorTests(unittest.TestCase):
                 "CUENTA PACIFICO",
             ]
             sheet.append(transaction)
-            sheet.append(transaction)
+            sheet.append([*transaction[:3], "RESPONSABLE DISTINTO"])
             sheet.append([datetime(2026, 12, 14), "PRIMAX MDB4477", None, ""])
             sheet.append([datetime(2026, 12, 13), "OTRO PROVEEDOR", 25, ""])
             workbook.save(path)
@@ -119,6 +119,39 @@ class ImportBehaviorTests(unittest.TestCase):
 
 
 class DashboardModelTests(unittest.TestCase):
+    def test_duplicate_payment_identity_does_not_hide_receivable(self):
+        today = datetime.now().strftime("%Y-%m-%d")
+        current_month = today[:7]
+        state = FlotaState(
+            accounts={"ABC123": AccountConfig("ABC123")},
+            consumptions=[
+                ConsumptionTx("tx-1", "ABC123", current_month, today, 100)
+            ],
+            payments=[
+                ThirdPartyPayment(
+                    "pay-1",
+                    "ABC123",
+                    today,
+                    30,
+                    "PRIMAX ABC123",
+                ),
+                ThirdPartyPayment(
+                    "pay-2",
+                    "ABC123",
+                    today,
+                    30,
+                    "  primax   ABC123 ",
+                ),
+            ],
+        )
+
+        model = construir_modelo_vista(state)
+
+        self.assertEqual(model["total_receivable"], 70)
+        self.assertEqual(model["debtors_count"], 1)
+        account = next(item for item in model["accounts"] if item["plate"] == "ABC123")
+        self.assertEqual(account["records"][current_month]["payment"], 30)
+
     def test_manual_date_accepts_two_digit_and_four_digit_years(self):
         self.assertEqual(
             parsear_fecha_formulario("14/12/26").strftime("%Y-%m-%d"),

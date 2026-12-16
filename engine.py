@@ -1,6 +1,6 @@
 from collections import defaultdict
 from datetime import datetime
-from models import AccountConfig, CardDeposit, FlotaState
+from models import AccountConfig, CardDeposit, FlotaState, deduplicar_pagos
 
 SPANISH_MONTHS_SHORT = {
     1: "Ene",
@@ -77,7 +77,7 @@ def construir_modelo_vista(state: FlotaState) -> dict:
     for d in state.deposits:
         month_keys_set.add(d.month_key)
         deposits_by_month[d.month_key].append(d)
-    for payment in state.payments:
+    for payment in deduplicar_pagos(state.payments):
         payment_month = (
             payment.date_str[:7]
             if len(payment.date_str) >= 7 and payment.date_str[4] == "-"

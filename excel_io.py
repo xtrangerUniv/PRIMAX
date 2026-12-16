@@ -7,7 +7,15 @@ from itertools import chain
 from pathlib import Path
 from collections.abc import Iterator
 from openpyxl import Workbook, load_workbook
-from models import AccountConfig, CardDeposit, ConsumptionTx, FlotaState, ThirdPartyPayment
+from models import (
+    AccountConfig,
+    CardDeposit,
+    ConsumptionTx,
+    FlotaState,
+    ThirdPartyPayment,
+    deduplicar_pagos,
+    identidad_pago,
+)
 
 PRIMAX_COLUMNS = [
     "Cod. Autoriz.",
@@ -268,12 +276,15 @@ def importar_archivo_excel(
     estado = FlotaState(
         accounts=dict(estado.accounts),
         consumptions=list(estado.consumptions),
-        payments=list(estado.payments),
+        payments=deduplicar_pagos(estado.payments),
         deposits=list(estado.deposits),
     )
     sheets = _iter_rows_from_file(ruta, only_sheet)
     existing_tx_ids = {c.tx_id for c in estado.consumptions}
     existing_pay_ids = {p.pay_id for p in estado.payments}
+    existing_payment_keys = {
+        identidad_pago(payment) for payment in estado.payments
+    }
     existing_dep_ids = {d.deposit_id for d in estado.deposits}
 
     added_consumptions = 0
@@ -374,21 +385,25 @@ def importar_archivo_excel(
                 plate = _extract_plate_from_primax_desc(desc)
                 ref = str(r[idx_cta]).strip() if (idx_cta >= 0 and idx_cta < len(r) and r[idx_cta]) else desc
                 pay_id = _make_hash("PAY", *r)
+                payment = ThirdPartyPayment(
+                    pay_id=pay_id,
+                    plate=plate,
+                    date_str=date_str,
+                    amount=round(inc, 2),
+                    reference=ref,
+                )
+                payment_key = identidad_pago(payment)
 
                 if plate not in estado.accounts:
                     estado.accounts[plate] = AccountConfig(plate=plate)
 
-                if pay_id not in existing_pay_ids:
+                if (
+                    pay_id not in existing_pay_ids
+                    and payment_key not in existing_payment_keys
+                ):
                     existing_pay_ids.add(pay_id)
-                    estado.payments.append(
-                        ThirdPartyPayment(
-                            pay_id=pay_id,
-                            plate=plate,
-                            date_str=date_str,
-                            amount=round(inc, 2),
-                            reference=ref,
-                        )
-                    )
+                    existing_payment_keys.add(payment_key)
+                    estado.payments.append(payment)
                     added_payments += 1
 
         elif "monto" in headers_lower and "fecha" in headers_lower:

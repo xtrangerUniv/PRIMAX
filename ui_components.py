@@ -4,6 +4,31 @@ import flet as ft
 from engine import formatear_moneda
 
 
+def _history_range_for_drag(
+    start_idx: int,
+    pixel_offset: float,
+    month_count: int,
+    window_size: int,
+    slot_width: float,
+    max_end_idx: int,
+) -> tuple[int, int]:
+    max_start_idx = max(0, month_count - window_size)
+    translate = -start_idx * slot_width + pixel_offset
+    translate = max(-max_start_idx * slot_width, min(0.0, translate))
+    live_start = max(0, min(max_start_idx, int(-translate / slot_width + 0.5)))
+    return live_start, min(max_end_idx, live_start + window_size - 1)
+
+
+def _history_window_bounds(
+    month_count: int,
+    start_idx: int,
+    window_size: int,
+) -> tuple[int, int]:
+    max_start_idx = max(0, month_count - window_size)
+    visible_start = max(0, min(max_start_idx, start_idx))
+    return max(0, visible_start - 1), min(month_count, visible_start + window_size + 1)
+
+
 def icon_box(
     icon_name: str,
     bg: str,
@@ -72,7 +97,7 @@ def build_history_month_columns(
     only_debt: bool,
     slot_width: float,
     history_row_height: int,
-    animation: ft.Animation,
+    animation: ft.Animation | None,
     on_deposit_click: Callable[[dict], None],
 ) -> list[ft.Container]:
     columns = []
@@ -116,6 +141,8 @@ def build_history_month_columns(
 
         for account in accounts:
             visible = account["is_visible"]
+            if not visible:
+                continue
             record = account["records"][month["id"]]
             is_debt = (
                 not account["is_owner"]
@@ -168,13 +195,12 @@ def build_history_month_columns(
                     )
             cells.append(
                 ft.Container(
-                    height=history_row_height if visible else 0,
-                    opacity=1.0 if visible else 0.0,
+                    height=history_row_height,
                     clip_behavior=ft.ClipBehavior.HARD_EDGE,
                     animate=animation,
                     animate_opacity=animation,
                     padding=ft.Padding.symmetric(horizontal=10),
-                    border=ft.Border(bottom=ft.BorderSide(1 if visible else 0, "#F1F5F9")),
+                    border=ft.Border(bottom=ft.BorderSide(1, "#F1F5F9")),
                     alignment=ft.Alignment(1, 0),
                     content=cell_content,
                 )
@@ -253,6 +279,158 @@ def build_history_month_columns(
     return columns
 
 
+@ft.component
+def HistoryMonthTrack(
+    months: list[dict],
+    accounts: list[dict],
+    account_visibility: tuple[bool, ...],
+    only_debt: bool,
+    slot_width: float,
+    history_row_height: int,
+    table_height: float,
+    animation: ft.Animation,
+    start_idx: int,
+    window_size: int,
+    max_end_idx: int,
+    on_deposit_click: Callable[[dict], None],
+    on_drag_progress: Callable[[int], None],
+    on_drag_end: Callable[[int], None],
+) -> ft.GestureDetector:
+    drag_px, set_drag_px = ft.use_state(0.0)
+    is_dragging, set_is_dragging = ft.use_state(False)
+    drag_anchor = ft.use_memo(
+        lambda: {
+            "start_idx": start_idx,
+            "origin_start_idx": start_idx,
+            "last_end_idx": start_idx + window_size - 1,
+            "slot_width": slot_width,
+            "pointer_start_x": 0.0,
+        },
+        dependencies=[],
+    )
+    position_animation = ft.use_memo(
+        lambda: ft.Animation(120, ft.AnimationCurve.EASE_OUT),
+        dependencies=[],
+    )
+    min_end_idx = window_size - 1
+    track_slot_width = drag_anchor["slot_width"] if is_dragging else slot_width
+    min_translate = -max(0, len(months) - window_size) * track_slot_width
+
+    def selected_range(pixel_offset: float) -> tuple[int, int]:
+        return _history_range_for_drag(
+            drag_anchor["start_idx"],
+            pixel_offset,
+            len(months),
+            window_size,
+            track_slot_width,
+            max_end_idx,
+        )
+
+    live_start, live_end = selected_range(drag_px)
+    translate_start_idx = drag_anchor["start_idx"] if is_dragging else start_idx
+    translate_offset = drag_px if is_dragging else 0.0
+    global_translate = max(
+        min_translate,
+        min(
+            0.0,
+            -translate_start_idx * track_slot_width + translate_offset,
+        ),
+    )
+
+    def handle_drag_start(e: ft.DragStartEvent):
+        drag_anchor["start_idx"] = start_idx
+        drag_anchor["origin_start_idx"] = start_idx
+        drag_anchor["slot_width"] = slot_width
+        drag_anchor["last_end_idx"] = start_idx + window_size - 1
+        drag_anchor["pointer_start_x"] = e.global_position.x
+        set_drag_px(0.0)
+        set_is_dragging(True)
+
+    def handle_drag_update(e: ft.DragUpdateEvent):
+        next_drag_px = e.global_position.x - drag_anchor["pointer_start_x"]
+        _, selected_end_idx = selected_range(next_drag_px)
+        if selected_end_idx != drag_anchor["last_end_idx"]:
+            drag_anchor["last_end_idx"] = selected_end_idx
+            on_drag_progress(selected_end_idx)
+        set_drag_px(next_drag_px)
+
+    def handle_drag_end(_e: ft.DragEndEvent):
+        anchor_start, _ = selected_range(drag_px)
+        drag_anchor["start_idx"] = anchor_start
+        drag_anchor["last_end_idx"] = live_end
+        set_is_dragging(False)
+        set_drag_px(0.0)
+        on_drag_end(max(min_end_idx, live_end))
+
+    def handle_drag_cancel(_e: ft.ControlEvent):
+        original_start_idx = drag_anchor["origin_start_idx"]
+        drag_anchor["start_idx"] = original_start_idx
+        drag_anchor["last_end_idx"] = original_start_idx + window_size - 1
+        set_is_dragging(False)
+        set_drag_px(0.0)
+        on_drag_end(original_start_idx + window_size - 1)
+
+    active_start = live_start if is_dragging else start_idx
+    render_start, render_end = _history_window_bounds(
+        len(months),
+        active_start,
+        window_size,
+    )
+    history_animation = None if is_dragging else animation
+    month_columns = ft.use_memo(
+        lambda: build_history_month_columns(
+            months[render_start:render_end],
+            accounts,
+            only_debt,
+            track_slot_width,
+            history_row_height,
+            history_animation,
+            on_deposit_click,
+        ),
+        dependencies=[
+            months,
+            render_start,
+            render_end,
+            account_visibility,
+            only_debt,
+            track_slot_width,
+            history_row_height,
+            history_animation,
+            on_deposit_click,
+        ],
+    )
+
+    return ft.GestureDetector(
+        drag_interval=16,
+        on_horizontal_drag_start=handle_drag_start,
+        on_horizontal_drag_update=handle_drag_update,
+        on_horizontal_drag_end=handle_drag_end,
+        on_horizontal_drag_cancel=handle_drag_cancel,
+        width=slot_width * window_size,
+        height=table_height,
+        content=ft.Stack(
+            width=slot_width * window_size,
+            height=table_height,
+            controls=[
+                ft.Container(
+                    left=global_translate + render_start * track_slot_width,
+                    top=0,
+                    width=(render_end - render_start) * track_slot_width,
+                    height=table_height,
+                    animate_position=None
+                    if is_dragging
+                    else position_animation,
+                    content=ft.Row(
+                        spacing=0,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                        controls=month_columns,
+                    ),
+                )
+            ]
+        ),
+    )
+
+
 def build_modal_heading(
     title: str,
     subtitle: str,
@@ -313,12 +491,14 @@ def build_text_field(
     label: str | None = None,
     hint_text: str | None = None,
     value: str = "",
+    ref: ft.Ref[ft.TextField] | None = None,
     on_change: Callable[[ft.ControlEvent], None] | None = None,
     on_submit: Callable[[ft.ControlEvent], None] | None = None,
     expand: bool | None = None,
     width: float | None = None,
 ) -> ft.TextField:
     return ft.TextField(
+        ref=ref,
         width=width,
         label=label,
         hint_text=hint_text,
@@ -352,6 +532,7 @@ def build_text_field(
     )
 
 
+@ft.component
 def build_primax_card(card_balance: float, total_deposited: float) -> ft.Container:
     return ft.Container(
         expand=True,
@@ -432,6 +613,7 @@ def build_primax_card(card_balance: float, total_deposited: float) -> ft.Contain
     )
 
 
+@ft.component
 def build_kpi_card(
     icon_name: str,
     icon_bg: str,
@@ -501,6 +683,7 @@ def build_kpi_card(
     )
 
 
+@ft.component
 def build_vehicle_quota_card(item: dict, card_balance: float) -> ft.Container:
     vehicle_icon = ft.Icons.LOCAL_SHIPPING if item["is_owner"] else ft.Icons.DIRECTIONS_CAR
     return ft.Container(

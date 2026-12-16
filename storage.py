@@ -4,7 +4,14 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 from PIL import Image
-from models import AccountConfig, CardDeposit, ConsumptionTx, FlotaState, ThirdPartyPayment
+from models import (
+    AccountConfig,
+    CardDeposit,
+    ConsumptionTx,
+    FlotaState,
+    ThirdPartyPayment,
+    deduplicar_pagos,
+)
 
 
 def ruta_json_estado(cloud_dir: Path) -> Path:
@@ -104,7 +111,7 @@ def cargar_estado(cloud_dir: Path) -> FlotaState | None:
         )
         for item in raw.get("consumptions", [])
     ]
-    payments = [
+    payments = deduplicar_pagos([
         ThirdPartyPayment(
             pay_id=item["pay_id"],
             plate=item["plate"],
@@ -113,7 +120,7 @@ def cargar_estado(cloud_dir: Path) -> FlotaState | None:
             reference=item.get("reference", ""),
         )
         for item in raw.get("payments", [])
-    ]
+    ])
     deposits = [
         CardDeposit(
             deposit_id=item["deposit_id"],

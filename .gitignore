@@ -1,0 +1,32 @@
+# Entorno virtual
+venv/
+.env/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Flet
+build/
+dist/
+assets/build/
+
+# Pruebas
+tests/__pycache__/
+test-results/
+coverage/
+
+# Archivos del sistema y IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Archivos temporales
+*.log
+*.tmp
+*.bak

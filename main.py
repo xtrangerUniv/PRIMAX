@@ -5,8 +5,8 @@ from pathlib import Path
 from uuid import uuid4
 import flet as ft
 from config import (
+    DEFAULT_CLOUD_DIR,
     REAL_FLUJO_XLSX,
-    obtener_carpeta_nube,
 )
 from engine import (
     calcular_corte_historial,
@@ -19,10 +19,10 @@ from storage import cargar_estado, comprimir_comprobante_jpg, guardar_estado_ato
 from ui_components import (
     amount_pill,
     build_kpi_card,
-    build_history_month_columns,
     build_modal_heading,
     build_modal_surface,
     build_primax_card,
+    HistoryMonthTrack,
     build_text_field,
     build_vehicle_quota_card,
     icon_box,
@@ -39,7 +39,25 @@ def parsear_fecha_formulario(value: str) -> datetime:
     raise ValueError("Ingresa la fecha como DD/MM/AA o DD/MM/AAAA.")
 
 
+def leer_valor_campo(ref: ft.Ref[ft.TextField]) -> str:
+    if ref.current is None:
+        raise RuntimeError("El campo de entrada todavía no está disponible.")
+    return ref.current.value or ""
+
+
+def eliminar_comprobante(cloud_dir: Path, receipt_rel_path: str) -> None:
+    receipt = (cloud_dir / receipt_rel_path).resolve()
+    receipt_root = (cloud_dir / "comprobantes").resolve()
+    try:
+        receipt.relative_to(receipt_root)
+        if receipt.is_file():
+            receipt.unlink()
+    except ValueError:
+        return
+
+
 def inicializar_datos_aplicacion(cloud_dir: Path) -> tuple[FlotaState, str | None]:
+    cloud_dir.mkdir(parents=True, exist_ok=True)
     estado = cargar_estado(cloud_dir)
     state_was_missing = estado is None
     if estado is None:
@@ -109,13 +127,22 @@ def App():
 
     ft.use_effect(register_page_resize_handler, dependencies=[])
 
-    cloud_dir = ft.use_memo(obtener_carpeta_nube, dependencies=[])
-    initial_bundle = ft.use_memo(lambda: inicializar_datos_aplicacion(cloud_dir), dependencies=[])
-    flota_state, set_flota_state = ft.use_state(initial_bundle[0])
-    error_message, set_error_message = ft.use_state(initial_bundle[1])
+    cloud_dir = ft.use_memo(lambda: DEFAULT_CLOUD_DIR, dependencies=[])
+    flota_state, set_flota_state = ft.use_state(FlotaState())
+    state_store = ft.use_memo(lambda: {"value": flota_state}, dependencies=[])
+    state_update_lock = ft.use_memo(lambda: asyncio.Lock(), dependencies=[])
+    is_initializing, set_is_initializing = ft.use_state(True)
+    error_message, set_error_message = ft.use_state(None)
     status_banner, set_status_banner = ft.use_state(None)
     status_generation = ft.use_memo(lambda: {"value": 0}, dependencies=[])
     error_generation = ft.use_memo(lambda: {"value": 0}, dependencies=[])
+
+    def serialize_state_update(handler):
+        async def serialized_handler(*args, **kwargs):
+            async with state_update_lock:
+                return await handler(*args, **kwargs)
+
+        return serialized_handler
 
     async def clear_status_after_delay(generation: int):
         await asyncio.sleep(4)
@@ -134,6 +161,7 @@ def App():
         page.run_task(clear_status_after_delay, generation)
 
     def show_error(message: str):
+        preservar_campos_formulario()
         error_generation["value"] += 1
         generation = error_generation["value"]
         set_error_message(message)
@@ -147,25 +175,35 @@ def App():
         error_generation["value"] += 1
         set_error_message(None)
 
-    def schedule_initial_error_dismissal():
-        if initial_bundle[1] is not None:
-            error_generation["value"] += 1
-            page.run_task(
-                clear_error_after_delay,
-                error_generation["value"],
-            )
-        return None
+    async def initialize_application():
+        try:
+            async with state_update_lock:
+                initial_state, initial_error = await asyncio.to_thread(
+                    inicializar_datos_aplicacion,
+                    cloud_dir,
+                )
+                state_store["value"] = initial_state
+                set_flota_state(initial_state)
+            if initial_error is not None:
+                show_error(initial_error)
+        except Exception as exc:
+            show_error(str(exc))
+        finally:
+            set_is_initializing(False)
 
-    ft.use_effect(schedule_initial_error_dismissal, dependencies=[])
+    ft.use_effect(initialize_application, dependencies=[])
 
     only_debt, set_only_debt = ft.use_state(False)
     drop_overlay_open, set_drop_overlay_open = ft.use_state(False)
-    drop_path_input, set_drop_path_input = ft.use_state("")
+    drop_path_ref = ft.Ref[ft.TextField]()
 
     deposit_modal_open, set_deposit_modal_open = ft.use_state(False)
     dep_date_val, set_dep_date_val = ft.use_state(datetime.now().strftime("%d/%m/%Y"))
     dep_amount_val, set_dep_amount_val = ft.use_state("")
     dep_note_val, set_dep_note_val = ft.use_state("")
+    dep_date_ref = ft.Ref[ft.TextField]()
+    dep_amount_ref = ft.Ref[ft.TextField]()
+    dep_note_ref = ft.Ref[ft.TextField]()
     dep_photo_src, set_dep_photo_src = ft.use_state("")
     edit_deposit_id, set_edit_deposit_id = ft.use_state(None)
     pending_delete_deposit, set_pending_delete_deposit = ft.use_state(None)
@@ -175,13 +213,40 @@ def App():
         datetime.now().strftime("%d/%m/%Y")
     )
     consumption_amount_val, set_consumption_amount_val = ft.use_state("")
+    consumption_plate_ref = ft.Ref[ft.TextField]()
+    consumption_date_ref = ft.Ref[ft.TextField]()
+    consumption_amount_ref = ft.Ref[ft.TextField]()
     account_plate_val, set_account_plate_val = ft.use_state("")
     account_quota_val, set_account_quota_val = ft.use_state("")
+    account_plate_ref = ft.Ref[ft.TextField]()
+    account_quota_ref = ft.Ref[ft.TextField]()
 
     edit_plate, set_edit_plate = ft.use_state(None)
     edit_alias_val, set_edit_alias_val = ft.use_state("")
     edit_quota_val, set_edit_quota_val = ft.use_state("")
     edit_owner_val, set_edit_owner_val = ft.use_state(False)
+    edit_alias_ref = ft.Ref[ft.TextField]()
+    edit_quota_ref = ft.Ref[ft.TextField]()
+    edit_owner_ref = ft.Ref[ft.Switch]()
+
+    def preservar_campos_formulario():
+        field_values = (
+            (dep_date_ref, set_dep_date_val),
+            (dep_amount_ref, set_dep_amount_val),
+            (dep_note_ref, set_dep_note_val),
+            (consumption_plate_ref, set_consumption_plate_val),
+            (consumption_date_ref, set_consumption_date_val),
+            (consumption_amount_ref, set_consumption_amount_val),
+            (account_plate_ref, set_account_plate_val),
+            (account_quota_ref, set_account_quota_val),
+            (edit_alias_ref, set_edit_alias_val),
+            (edit_quota_ref, set_edit_quota_val),
+        )
+        for field_ref, set_value in field_values:
+            if field_ref.current is not None:
+                set_value(field_ref.current.value or "")
+        if edit_owner_ref.current is not None:
+            set_edit_owner_val(bool(edit_owner_ref.current.value))
 
     preview_month_data, set_preview_month_data = ft.use_state(None)
     viewer_ref = ft.Ref[ft.InteractiveViewer]()
@@ -189,10 +254,12 @@ def App():
 
     def handle_deposit_date_change(e):
         if e.control.value:
+            preservar_campos_formulario()
             set_dep_date_val(e.control.value.strftime("%d/%m/%Y"))
 
     def handle_consumption_date_change(e):
         if e.control.value:
+            preservar_campos_formulario()
             set_consumption_date_val(e.control.value.strftime("%d/%m/%Y"))
 
     deposit_date_picker = ft.use_memo(
@@ -241,18 +308,14 @@ def App():
     dashboard_width = min(container_max_width, viewport_page_width or container_max_width)
     dashboard_height = (viewport_page_height or 840) / zoom_factor
 
-    end_idx, set_end_idx = ft.use_state(current_end_idx)
-    drag_px, set_drag_px = ft.use_state(0.0)
-    is_dragging, set_is_dragging = ft.use_state(False)
-
-    ft.use_effect(
-        lambda: set_end_idx(current_end_idx),
-        dependencies=[model["current_ym"], months_len, window_size],
+    history_month_offset, set_history_month_offset = ft.use_state(0)
+    clamped_end = max(
+        min_end_idx,
+        min(max_end_idx, current_end_idx - history_month_offset),
     )
-
-    clamped_end = max(min_end_idx, min(max_end_idx, end_idx))
     base_start = max(0, clamped_end - window_size + 1)
-    grouped_col_width = 122 if months_len > window_size and base_start > 0 else 0
+    grouped_col_width = 122 if months_len > window_size else 0
+    has_grouped_history = base_start > 0
 
     history_width = max(
         float(window_size),
@@ -263,30 +326,32 @@ def App():
         - 146,
     )
     slot_width = history_width / window_size
-    min_translate = -max(0, months_len - window_size) * slot_width
-    max_translate = 0.0
-
-    raw_translate = -base_start * slot_width + drag_px
-    clamped_translate = max(min_translate, min(max_translate, raw_translate))
-
-    live_start = max(0, min(max(0, months_len - window_size), int(round(-clamped_translate / slot_width))))
-    live_end = min(max_end_idx, live_start + window_size - 1)
-
     corte = ft.use_memo(
-        lambda: calcular_corte_historial(model, live_start, live_end, only_debt),
-        dependencies=[model, live_start, live_end, only_debt],
+        lambda: calcular_corte_historial(model, base_start, clamped_end, only_debt),
+        dependencies=[model, base_start, clamped_end, only_debt],
     )
 
-    def procesar_ruta_excel(ruta_str: str):
+    async def persistir_estado(nuevo_estado: FlotaState):
+        await asyncio.to_thread(guardar_estado_atomico, cloud_dir, nuevo_estado)
+        state_store["value"] = nuevo_estado
+        set_flota_state(nuevo_estado)
+
+    @serialize_state_update
+    async def procesar_ruta_excel(ruta_str: str):
         limpia = ruta_str.strip().strip('"').strip("'")
         if not limpia:
             return
         try:
-            nuevo_estado, conteo = importar_archivo_excel(Path(limpia), flota_state)
-            guardar_estado_atomico(cloud_dir, nuevo_estado)
-            set_flota_state(nuevo_estado)
+            estado_actual = state_store["value"]
+            nuevo_estado, conteo = await asyncio.to_thread(
+                importar_archivo_excel,
+                Path(limpia),
+                estado_actual,
+            )
+            await persistir_estado(nuevo_estado)
             set_drop_overlay_open(False)
-            set_drop_path_input("")
+            if drop_path_ref.current is not None:
+                drop_path_ref.current.value = ""
             show_status(
                 f"Actualizado: +{conteo['consumos']} consumos, +{conteo['pagos']} pagos, +{conteo['depositos']} depósitos"
             )
@@ -304,7 +369,7 @@ def App():
             show_error(f"No se pudo abrir el selector de archivos: {exc}")
             return
         if files and files[0].path:
-            procesar_ruta_excel(files[0].path)
+            await procesar_ruta_excel(files[0].path)
 
     async def handle_pick_receipt_photo(e):
         try:
@@ -316,6 +381,7 @@ def App():
             show_error(f"No se pudo abrir el selector de imágenes: {exc}")
             return
         if files and files[0].path:
+            preservar_campos_formulario()
             set_dep_photo_src(files[0].path)
 
     def abrir_calendario(picker: ft.DatePicker, value: str):
@@ -326,10 +392,10 @@ def App():
         page.show_dialog(picker)
 
     def abrir_calendario_deposito(e):
-        abrir_calendario(deposit_date_picker, dep_date_val)
+        abrir_calendario(deposit_date_picker, leer_valor_campo(dep_date_ref))
 
     def abrir_calendario_consumo(e):
-        abrir_calendario(consumption_date_picker, consumption_date_val)
+        abrir_calendario(consumption_date_picker, leer_valor_campo(consumption_date_ref))
 
     def abrir_editor_deposito(deposito: CardDeposit):
         set_edit_deposit_id(deposito.deposit_id)
@@ -343,16 +409,18 @@ def App():
         set_preview_month_data(None)
         set_deposit_modal_open(True)
 
-    def handle_save_deposit(e):
+    @serialize_state_update
+    async def handle_save_deposit(e):
         try:
-            monto = float(dep_amount_val.replace(",", "."))
+            estado_actual = state_store["value"]
+            monto = float(leer_valor_campo(dep_amount_ref).replace(",", "."))
             if monto <= 0:
                 raise ValueError("El monto del depósito debe ser mayor a cero.")
-            dt = parsear_fecha_formulario(dep_date_val)
+            dt = parsear_fecha_formulario(leer_valor_campo(dep_date_ref))
             month_key = dt.strftime("%Y-%m")
             previous = next(
                 (
-                    dep for dep in flota_state.deposits
+                    dep for dep in estado_actual.deposits
                     if dep.deposit_id == edit_deposit_id
                 ),
                 None,
@@ -362,7 +430,12 @@ def App():
             dep_id = previous.deposit_id if previous else datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             rel_photo = previous.receipt_rel_path if previous else ""
             if dep_photo_src:
-                rel_photo = comprimir_comprobante_jpg(dep_photo_src, cloud_dir, dep_id)
+                rel_photo = await asyncio.to_thread(
+                    comprimir_comprobante_jpg,
+                    dep_photo_src,
+                    cloud_dir,
+                    dep_id,
+                )
 
             nuevo_dep = CardDeposit(
                 deposit_id=dep_id,
@@ -370,20 +443,19 @@ def App():
                 month_key=month_key,
                 amount=round(monto, 2),
                 receipt_rel_path=rel_photo,
-                note=dep_note_val.strip(),
+                note=leer_valor_campo(dep_note_ref).strip(),
             )
             deposits = [
                 nuevo_dep if dep.deposit_id == dep_id else dep
-                for dep in flota_state.deposits
-            ] if previous else [*flota_state.deposits, nuevo_dep]
+                for dep in estado_actual.deposits
+            ] if previous else [*estado_actual.deposits, nuevo_dep]
             nuevo_estado = FlotaState(
-                accounts=dict(flota_state.accounts),
-                consumptions=list(flota_state.consumptions),
-                payments=list(flota_state.payments),
+                accounts=dict(estado_actual.accounts),
+                consumptions=list(estado_actual.consumptions),
+                payments=list(estado_actual.payments),
                 deposits=deposits,
             )
-            guardar_estado_atomico(cloud_dir, nuevo_estado)
-            set_flota_state(nuevo_estado)
+            await persistir_estado(nuevo_estado)
             set_deposit_modal_open(False)
             set_edit_deposit_id(None)
             set_dep_amount_val("")
@@ -397,27 +469,29 @@ def App():
         except Exception as exc:
             show_error(str(exc))
 
-    def handle_save_consumption(e):
+    @serialize_state_update
+    async def handle_save_consumption(e):
         try:
+            estado_actual = state_store["value"]
             plate = "".join(
                 character
-                for character in consumption_plate_val.strip().upper()
+                for character in leer_valor_campo(consumption_plate_ref).strip().upper()
                 if character.isalnum()
             )
             if not plate:
                 raise ValueError("Ingresa la placa del vehículo.")
-            dt = parsear_fecha_formulario(consumption_date_val)
-            amount = float(consumption_amount_val.replace(",", "."))
+            dt = parsear_fecha_formulario(leer_valor_campo(consumption_date_ref))
+            amount = float(leer_valor_campo(consumption_amount_ref).replace(",", "."))
             if amount <= 0:
                 raise ValueError("El monto del consumo debe ser mayor a cero.")
 
-            accounts = dict(flota_state.accounts)
+            accounts = dict(estado_actual.accounts)
             if plate not in accounts:
                 accounts[plate] = AccountConfig(plate=plate)
             nuevo_estado = FlotaState(
                 accounts=accounts,
                 consumptions=[
-                    *flota_state.consumptions,
+                    *estado_actual.consumptions,
                     ConsumptionTx(
                         tx_id=f"manual-{uuid4().hex}",
                         plate=plate,
@@ -427,11 +501,10 @@ def App():
                         fuel="Registro manual",
                     ),
                 ],
-                payments=list(flota_state.payments),
-                deposits=list(flota_state.deposits),
+                payments=list(estado_actual.payments),
+                deposits=list(estado_actual.deposits),
             )
-            guardar_estado_atomico(cloud_dir, nuevo_estado)
-            set_flota_state(nuevo_estado)
+            await persistir_estado(nuevo_estado)
             set_consumption_amount_val("")
             set_consumption_date_val(datetime.now().strftime("%d/%m/%Y"))
             set_deposit_modal_open(False)
@@ -441,41 +514,40 @@ def App():
         except Exception as exc:
             show_error(str(exc))
 
-    def confirmar_eliminar_deposito(e):
+    @serialize_state_update
+    async def confirmar_eliminar_deposito(e):
         if pending_delete_deposit is None:
             return
         try:
+            estado_actual = state_store["value"]
             deposit_id = pending_delete_deposit.deposit_id
             deposito = next(
-                (dep for dep in flota_state.deposits if dep.deposit_id == deposit_id),
+                (dep for dep in estado_actual.deposits if dep.deposit_id == deposit_id),
                 None,
             )
             if deposito is None:
                 raise ValueError("El depósito que intentas eliminar ya no existe.")
             nuevo_estado = FlotaState(
-                accounts=dict(flota_state.accounts),
-                consumptions=list(flota_state.consumptions),
-                payments=list(flota_state.payments),
+                accounts=dict(estado_actual.accounts),
+                consumptions=list(estado_actual.consumptions),
+                payments=list(estado_actual.payments),
                 deposits=[
-                    dep for dep in flota_state.deposits
+                    dep for dep in estado_actual.deposits
                     if dep.deposit_id != deposit_id
                 ],
             )
-            guardar_estado_atomico(cloud_dir, nuevo_estado)
-            set_flota_state(nuevo_estado)
+            await persistir_estado(nuevo_estado)
             set_pending_delete_deposit(None)
             set_preview_month_data(None)
 
             cleanup_error = None
             if deposito.receipt_rel_path:
-                receipt = (cloud_dir / deposito.receipt_rel_path).resolve()
-                receipt_root = (cloud_dir / "comprobantes").resolve()
                 try:
-                    receipt.relative_to(receipt_root)
-                    if receipt.is_file():
-                        receipt.unlink()
-                except ValueError:
-                    pass
+                    await asyncio.to_thread(
+                        eliminar_comprobante,
+                        cloud_dir,
+                        deposito.receipt_rel_path,
+                    )
                 except OSError as exc:
                     cleanup_error = str(exc)
             if cleanup_error:
@@ -527,56 +599,61 @@ def App():
         set_edit_quota_val(str(acc["quota"]) if acc["quota"] > 0 else "")
         set_edit_owner_val(acc["is_owner"])
 
-    def guardar_editor_cuenta(e):
+    @serialize_state_update
+    async def guardar_editor_cuenta(e):
         if not edit_plate:
             return
         try:
-            quota_num = float(edit_quota_val.replace(",", ".")) if edit_quota_val.strip() else 0.0
+            estado_actual = state_store["value"]
+            alias = leer_valor_campo(edit_alias_ref).strip()
+            quota_value = leer_valor_campo(edit_quota_ref).strip()
+            quota_num = float(quota_value.replace(",", ".")) if quota_value else 0.0
             if quota_num < 0:
                 raise ValueError("El cupo mensual no puede ser negativo.")
-            nuevas_cuentas = dict(flota_state.accounts)
+            nuevas_cuentas = dict(estado_actual.accounts)
             nuevas_cuentas[edit_plate] = AccountConfig(
                 plate=edit_plate,
-                alias=edit_alias_val.strip(),
+                alias=alias,
                 monthly_quota=round(quota_num, 2),
-                is_owner=edit_owner_val,
+                is_owner=bool(edit_owner_ref.current and edit_owner_ref.current.value),
             )
             nuevo_estado = FlotaState(
                 accounts=nuevas_cuentas,
-                consumptions=list(flota_state.consumptions),
-                payments=list(flota_state.payments),
-                deposits=list(flota_state.deposits),
+                consumptions=list(estado_actual.consumptions),
+                payments=list(estado_actual.payments),
+                deposits=list(estado_actual.deposits),
             )
-            guardar_estado_atomico(cloud_dir, nuevo_estado)
-            set_flota_state(nuevo_estado)
+            await persistir_estado(nuevo_estado)
             set_edit_plate(None)
             show_status(f"Cuenta {edit_plate} actualizada")
         except Exception as exc:
             show_error(str(exc))
 
-    def guardar_cuenta_con_cupo(e):
+    @serialize_state_update
+    async def guardar_cuenta_con_cupo(e):
         plate = "".join(
             character
-            for character in account_plate_val.strip().upper()
+            for character in leer_valor_campo(account_plate_ref).strip().upper()
             if character.isalnum()
         )
         try:
+            estado_actual = state_store["value"]
             if not plate:
                 raise ValueError("Ingresa la placa de la cuenta.")
             try:
-                quota = float(account_quota_val.replace(",", "."))
+                quota = float(leer_valor_campo(account_quota_ref).replace(",", "."))
             except ValueError as exc:
                 raise ValueError("Ingresa un cupo mensual válido.") from exc
             if quota <= 0:
                 raise ValueError("El cupo mensual debe ser mayor a cero.")
 
-            existing = flota_state.accounts.get(plate)
+            existing = estado_actual.accounts.get(plate)
             if existing and existing.monthly_quota > 0:
                 raise ValueError(
                     f"La cuenta {plate} ya tiene cupo; edítala en la lista."
                 )
 
-            accounts = dict(flota_state.accounts)
+            accounts = dict(estado_actual.accounts)
             accounts[plate] = AccountConfig(
                 plate=plate,
                 alias=existing.alias if existing else "",
@@ -585,12 +662,15 @@ def App():
             )
             nuevo_estado = FlotaState(
                 accounts=accounts,
-                consumptions=list(flota_state.consumptions),
-                payments=list(flota_state.payments),
-                deposits=list(flota_state.deposits),
+                consumptions=list(estado_actual.consumptions),
+                payments=list(estado_actual.payments),
+                deposits=list(estado_actual.deposits),
             )
-            guardar_estado_atomico(cloud_dir, nuevo_estado)
-            set_flota_state(nuevo_estado)
+            await persistir_estado(nuevo_estado)
+            if account_plate_ref.current is not None:
+                account_plate_ref.current.value = ""
+            if account_quota_ref.current is not None:
+                account_quota_ref.current.value = ""
             set_account_plate_val("")
             set_account_quota_val("")
             show_status(f"Cupo mensual de {plate} guardado")
@@ -599,21 +679,8 @@ def App():
         except Exception as exc:
             show_error(str(exc))
 
-    def on_drag_start(e: ft.DragStartEvent):
-        set_is_dragging(True)
-
-    def on_drag_update(e: ft.DragUpdateEvent):
-        if e.primary_delta is not None:
-            set_drag_px(lambda prev: prev + e.primary_delta)
-
-    def on_drag_end(e: ft.DragEndEvent):
-        set_is_dragging(False)
-        set_end_idx(live_end)
-        set_drag_px(0.0)
-
-    def on_drag_cancel(_e: ft.ControlEvent):
-        set_is_dragging(False)
-        set_drag_px(0.0)
+    def update_history_month_offset(selected_end_idx: int):
+        set_history_month_offset(current_end_idx - selected_end_idx)
 
     quota_rows_controls = []
     for row_items in model["quota_rows"]:
@@ -650,7 +717,7 @@ def App():
     total_table_height = 54 + visible_count * history_row_height + 56
 
     anim_cfg = ft.use_memo(
-        lambda: ft.Animation(260, ft.AnimationCurve.EASE_IN_OUT),
+        lambda: ft.Animation(120, ft.AnimationCurve.EASE_IN_OUT),
         dependencies=[],
     )
 
@@ -833,17 +900,8 @@ def App():
         )
     )
 
-    month_columns_controls = ft.use_memo(
-        lambda: build_history_month_columns(
-            model["months"],
-            corte["accounts"],
-            only_debt,
-            slot_width,
-            history_row_height,
-            anim_cfg,
-            set_preview_month_data,
-        ),
-        dependencies=[corte, only_debt, slot_width],
+    account_visibility = tuple(
+        account["is_visible"] for account in corte["accounts"]
     )
 
     balance_cells = [
@@ -1047,6 +1105,7 @@ def App():
                                         icon=ft.Icons.UPLOAD_FILE,
                                         on_click=lambda e: set_drop_overlay_open(True),
                                         style=ft.ButtonStyle(
+                                            animation_duration=100,
                                             color="#334155",
                                             bgcolor="#FFFFFF",
                                             side=ft.BorderSide(1, "#CBD5E1"),
@@ -1058,6 +1117,7 @@ def App():
                                         icon=ft.Icons.ADD_CARD,
                                         on_click=abrir_nuevo_deposito,
                                         style=ft.ButtonStyle(
+                                            animation_duration=100,
                                             bgcolor="#0F172A",
                                             color="#FFFFFF",
                                             shape=ft.RoundedRectangleBorder(radius=9),
@@ -1253,7 +1313,6 @@ def App():
                                             width=grouped_col_width,
                                             opacity=1.0 if grouped_col_width else 0.0,
                                             clip_behavior=ft.ClipBehavior.HARD_EDGE,
-                                            animate=anim_cfg,
                                             animate_opacity=anim_cfg,
                                             bgcolor="#FAFBFD",
                                             border=ft.Border(
@@ -1265,7 +1324,7 @@ def App():
                                                 color="#100F172A",
                                                 offset=ft.Offset(4, 0),
                                             )
-                                            if grouped_col_width
+                                            if has_grouped_history
                                             else None,
                                             content=ft.Column(spacing=0, controls=grouped_prev_cells),
                                         ),
@@ -1273,30 +1332,21 @@ def App():
                                             expand=True,
                                             height=total_table_height,
                                             clip_behavior=ft.ClipBehavior.HARD_EDGE,
-                                            content=ft.GestureDetector(
-                                                drag_interval=16,
-                                                on_horizontal_drag_start=on_drag_start,
-                                                on_horizontal_drag_update=on_drag_update,
-                                                on_horizontal_drag_end=on_drag_end,
-                                                on_horizontal_drag_cancel=on_drag_cancel,
-                                                content=ft.Stack(
-                                                    controls=[
-                                                        ft.Container(
-                                                            left=clamped_translate,
-                                                            top=0,
-                                                            width=months_len * slot_width,
-                                                            height=total_table_height,
-                                                            animate_position=None
-                                                            if is_dragging
-                                                            else ft.Animation(220, ft.AnimationCurve.EASE_OUT),
-                                                            content=ft.Row(
-                                                                spacing=0,
-                                                                vertical_alignment=ft.CrossAxisAlignment.START,
-                                                                controls=month_columns_controls,
-                                                            ),
-                                                        )
-                                                    ]
-                                                ),
+                                            content=HistoryMonthTrack(
+                                                months=model["months"],
+                                                accounts=corte["accounts"],
+                                                account_visibility=account_visibility,
+                                                only_debt=only_debt,
+                                                slot_width=slot_width,
+                                                history_row_height=history_row_height,
+                                                table_height=total_table_height,
+                                                animation=anim_cfg,
+                                                start_idx=base_start,
+                                                window_size=window_size,
+                                                max_end_idx=max_end_idx,
+                                                on_deposit_click=set_preview_month_data,
+                                                on_drag_progress=update_history_month_offset,
+                                                on_drag_end=update_history_month_offset,
                                             ),
                                         ),
                                         ft.Container(
@@ -1337,17 +1387,23 @@ def App():
                                                     ft.IconButton(
                                                         icon=ft.Icons.CHEVRON_LEFT,
                                                         icon_size=17,
-                                                        disabled=live_end <= min_end_idx,
-                                                        on_click=lambda e: set_end_idx(
-                                                            lambda v: max(min_end_idx, v - 1)
+                                                        disabled=clamped_end <= min_end_idx,
+                                                        on_click=lambda e: set_history_month_offset(
+                                                            lambda value: min(
+                                                                current_end_idx - min_end_idx,
+                                                                value + 1,
+                                                            )
                                                         ),
                                                     ),
                                                     ft.IconButton(
                                                         icon=ft.Icons.CHEVRON_RIGHT,
                                                         icon_size=17,
-                                                        disabled=live_end >= max_end_idx,
-                                                        on_click=lambda e: set_end_idx(
-                                                            lambda v: min(max_end_idx, v + 1)
+                                                        disabled=clamped_end >= max_end_idx,
+                                                        on_click=lambda e: set_history_month_offset(
+                                                            lambda value: max(
+                                                                current_end_idx - max_end_idx,
+                                                                value - 1,
+                                                            )
                                                         ),
                                                     ),
                                                 ],
@@ -1418,6 +1474,7 @@ def App():
                                     icon=ft.Icons.FOLDER_OPEN,
                                     on_click=handle_pick_excel,
                                     style=ft.ButtonStyle(
+                                        animation_duration=100,
                                         bgcolor="#0F172A",
                                         color="#FFFFFF",
                                         shape=ft.RoundedRectangleBorder(radius=9),
@@ -1435,17 +1492,20 @@ def App():
                         spacing=8,
                         controls=[
                             build_text_field(
-                                value=drop_path_input,
-                                on_change=lambda e: set_drop_path_input(e.control.value),
-                                on_submit=lambda e: procesar_ruta_excel(e.control.value),
+                                ref=drop_path_ref,
+                                on_submit=lambda e: procesar_ruta_excel(
+                                    leer_valor_campo(drop_path_ref)
+                                ),
                                 hint_text="O pega la ruta del archivo...",
                                 expand=True,
                             ),
                             ft.Button(
                                 "Cargar",
-                                disabled=not bool(drop_path_input.strip()),
-                                on_click=lambda e: procesar_ruta_excel(drop_path_input),
+                                on_click=lambda e: procesar_ruta_excel(
+                                    leer_valor_campo(drop_path_ref)
+                                ),
                                 style=ft.ButtonStyle(
+                                    animation_duration=100,
                                     bgcolor="#E2E8F0",
                                     color="#0F172A",
                                     shape=ft.RoundedRectangleBorder(radius=9),
@@ -1471,13 +1531,14 @@ def App():
         photo_preview_path = cloud_dir / editing_deposit.receipt_rel_path
     deposit_photo_preview = (
         ft.Image(
-            src=photo_preview_path.read_bytes(),
+            src=str(photo_preview_path),
             width=400,
             height=150,
             fit=ft.BoxFit.CONTAIN,
             border_radius=ft.BorderRadius.all(8),
+            error_content=ft.Text("No se pudo cargar la imagen.", size=11, color="#64748B"),
         )
-        if photo_preview_path is not None and photo_preview_path.is_file()
+        if photo_preview_path is not None
         else None
     )
     deposit_form = ft.Column(
@@ -1497,7 +1558,7 @@ def App():
                         label="Fecha",
                         hint_text="DD/MM/AA o DD/MM/AAAA",
                         value=dep_date_val,
-                        on_change=lambda e: set_dep_date_val(e.control.value),
+                        ref=dep_date_ref,
                         expand=True,
                     ),
                     ft.IconButton(
@@ -1506,6 +1567,7 @@ def App():
                         tooltip="Elegir fecha",
                         on_click=abrir_calendario_deposito,
                         style=ft.ButtonStyle(
+                            animation_duration=100,
                             bgcolor="#FFFFFF",
                             side=ft.BorderSide(1, "#CBD5E1"),
                             shape=ft.RoundedRectangleBorder(radius=9),
@@ -1516,14 +1578,14 @@ def App():
             build_text_field(
                 label="Monto depositado ($)",
                 value=dep_amount_val,
-                on_change=lambda e: set_dep_amount_val(e.control.value),
+                ref=dep_amount_ref,
                 hint_text="150,57",
                 width=378,
             ),
             build_text_field(
                 label="Nota (opcional)",
                 value=dep_note_val,
-                on_change=lambda e: set_dep_note_val(e.control.value),
+                ref=dep_note_ref,
                 width=378,
             ),
             ft.OutlinedButton(
@@ -1537,6 +1599,7 @@ def App():
                 icon=ft.Icons.ADD_A_PHOTO,
                 on_click=handle_pick_receipt_photo,
                 style=ft.ButtonStyle(
+                    animation_duration=100,
                     color="#15803D"
                     if dep_photo_src or (editing_deposit and editing_deposit.receipt_rel_path)
                     else "#334155",
@@ -1572,7 +1635,7 @@ def App():
                 label="Placa",
                 hint_text="Ej. MDB4477",
                 value=consumption_plate_val,
-                on_change=lambda e: set_consumption_plate_val(e.control.value),
+                ref=consumption_plate_ref,
                 width=378,
             ),
             ft.Row(
@@ -1582,7 +1645,7 @@ def App():
                         label="Fecha",
                         hint_text="DD/MM/AA o DD/MM/AAAA",
                         value=consumption_date_val,
-                        on_change=lambda e: set_consumption_date_val(e.control.value),
+                        ref=consumption_date_ref,
                         expand=True,
                     ),
                     ft.IconButton(
@@ -1591,6 +1654,7 @@ def App():
                         tooltip="Elegir fecha",
                         on_click=abrir_calendario_consumo,
                         style=ft.ButtonStyle(
+                            animation_duration=100,
                             bgcolor="#FFFFFF",
                             side=ft.BorderSide(1, "#CBD5E1"),
                             shape=ft.RoundedRectangleBorder(radius=9),
@@ -1601,7 +1665,7 @@ def App():
             build_text_field(
                 label="Monto del consumo ($)",
                 value=consumption_amount_val,
-                on_change=lambda e: set_consumption_amount_val(e.control.value),
+                ref=consumption_amount_ref,
                 hint_text="45,00",
                 width=378,
             ),
@@ -1677,14 +1741,14 @@ def App():
                 label="Placa",
                 hint_text="Ej. ABC1234",
                 value=account_plate_val,
-                on_change=lambda e: set_account_plate_val(e.control.value),
+                ref=account_plate_ref,
                 width=378,
             ),
             build_text_field(
                 label="Cupo mensual ($)",
                 hint_text="0,00",
                 value=account_quota_val,
-                on_change=lambda e: set_account_quota_val(e.control.value),
+                ref=account_quota_ref,
                 width=378,
             ),
             ft.Button(
@@ -1692,6 +1756,7 @@ def App():
                 icon=ft.Icons.ADD,
                 on_click=guardar_cuenta_con_cupo,
                 style=ft.ButtonStyle(
+                    animation_duration=100,
                     bgcolor="#0F172A",
                     color="#FFFFFF",
                     shape=ft.RoundedRectangleBorder(radius=9),
@@ -1816,6 +1881,7 @@ def App():
                                 else handle_save_deposit
                             ),
                             style=ft.ButtonStyle(
+                                animation_duration=100,
                                 bgcolor="#0F172A",
                                 color="#FFFFFF",
                                 shape=ft.RoundedRectangleBorder(radius=9),
@@ -1852,13 +1918,13 @@ def App():
                                 label="Nombre o alias",
                                 hint_text="Si queda vacío, se muestra la placa",
                                 value=edit_alias_val,
-                                on_change=lambda e: set_edit_alias_val(e.control.value),
+                                ref=edit_alias_ref,
                                 width=340,
                             ),
                             build_text_field(
                                 label="Cupo mensual ($)",
                                 value=edit_quota_val,
-                                on_change=lambda e: set_edit_quota_val(e.control.value),
+                                ref=edit_quota_ref,
                                 hint_text="0,00",
                                 width=340,
                             ),
@@ -1879,7 +1945,7 @@ def App():
                                         ),
                                         ft.Switch(
                                             value=edit_owner_val,
-                                            on_change=lambda e: set_edit_owner_val(e.control.value),
+                                            ref=edit_owner_ref,
                                         ),
                                     ],
                                 ),
@@ -1897,6 +1963,7 @@ def App():
                             icon=ft.Icons.CHECK,
                             on_click=guardar_editor_cuenta,
                             style=ft.ButtonStyle(
+                                animation_duration=100,
                                 bgcolor="#0F172A",
                                 color="#FFFFFF",
                                 shape=ft.RoundedRectangleBorder(radius=9),
@@ -1912,7 +1979,7 @@ def App():
     if preview_month_data is not None:
         for dep in preview_month_data["deposits_list"]:
             img_path = cloud_dir / dep.receipt_rel_path if dep.receipt_rel_path else None
-            has_img = img_path is not None and img_path.is_file()
+            has_img = img_path is not None
             preview_controls.append(
                 ft.Container(
                     bgcolor="#F8FAFC",
@@ -1961,11 +2028,16 @@ def App():
                             ),
                             ft.Text(dep.note, size=12, color="#64748B", visible=bool(dep.note)),
                             ft.Image(
-                                src=img_path.read_bytes(),
+                                src=str(img_path),
                                 width=340,
                                 height=220,
                                 fit=ft.BoxFit.CONTAIN,
                                 border_radius=ft.BorderRadius.all(8),
+                                error_content=ft.Text(
+                                    "No se pudo cargar la imagen.",
+                                    size=11,
+                                    color="#64748B",
+                                ),
                             )
                             if has_img
                             else ft.Container(
@@ -2043,6 +2115,7 @@ def App():
                             icon=ft.Icons.DELETE_OUTLINE,
                             on_click=confirmar_eliminar_deposito,
                             style=ft.ButtonStyle(
+                                animation_duration=100,
                                 bgcolor="#B91C1C",
                                 color="#FFFFFF",
                                 shape=ft.RoundedRectangleBorder(radius=9),
@@ -2089,6 +2162,7 @@ def App():
                                 "Cerrar",
                                 on_click=dismiss_error,
                                 style=ft.ButtonStyle(
+                                    animation_duration=100,
                                     bgcolor="#B91C1C",
                                     color="#FFFFFF",
                                     shape=ft.RoundedRectangleBorder(radius=8),
@@ -2139,17 +2213,33 @@ def App():
         ),
     )
 
+    loading_overlay = ft.Container(
+        expand=True,
+        bgcolor="#CCF4F6F8",
+        alignment=ft.Alignment(0, 0),
+        content=ft.Column(
+            tight=True,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=12,
+            controls=[
+                ft.ProgressRing(),
+                ft.Text("Cargando datos de la flota...", color="#334155"),
+            ],
+        ),
+    )
+
     return ft.Stack(
         expand=True,
         controls=[
             main_dashboard,
             zoom_controls,
-            drop_zone_overlay,
-            deposit_modal,
-            edit_account_modal,
-            preview_modal,
-            error_modal,
-            confirm_delete_modal,
+            *([loading_overlay] if is_initializing else []),
+            *([drop_zone_overlay] if drop_overlay_open else []),
+            *([deposit_modal] if deposit_modal_open else []),
+            *([edit_account_modal] if edit_plate is not None else []),
+            *([preview_modal] if preview_month_data is not None else []),
+            *([error_modal] if error_message is not None else []),
+            *([confirm_delete_modal] if pending_delete_deposit is not None else []),
         ],
     )
 
@@ -2166,6 +2256,19 @@ def main(page: ft.Page):
     page.theme = ft.Theme(
         font_family="Plus Jakarta Sans",
         color_scheme_seed="#0F172A",
+        hover_color="#140F172A",
+        button_theme=ft.ButtonTheme(
+            style=ft.ButtonStyle(animation_duration=100),
+        ),
+        outlined_button_theme=ft.OutlinedButtonTheme(
+            style=ft.ButtonStyle(animation_duration=100),
+        ),
+        text_button_theme=ft.TextButtonTheme(
+            style=ft.ButtonStyle(animation_duration=100),
+        ),
+        icon_button_theme=ft.IconButtonTheme(
+            style=ft.ButtonStyle(animation_duration=100),
+        ),
     )
     page.render(App)
 

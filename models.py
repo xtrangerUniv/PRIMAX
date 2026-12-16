@@ -50,3 +50,26 @@ class FlotaState:
     consumptions: list[ConsumptionTx] = field(default_factory=list)
     payments: list[ThirdPartyPayment] = field(default_factory=list)
     deposits: list[CardDeposit] = field(default_factory=list)
+
+
+def identidad_pago(payment: ThirdPartyPayment) -> tuple[str, str, float, str]:
+    plate = "".join(
+        character
+        for character in payment.plate.strip().upper()
+        if character.isalnum()
+    )
+    reference = " ".join(payment.reference.casefold().split())
+    return plate, payment.date_str.strip(), round(payment.amount, 2), reference
+
+
+def deduplicar_pagos(
+    payments: list[ThirdPartyPayment],
+) -> list[ThirdPartyPayment]:
+    unique_payments = []
+    seen = set()
+    for payment in payments:
+        identity = identidad_pago(payment)
+        if identity not in seen:
+            seen.add(identity)
+            unique_payments.append(payment)
+    return unique_payments
